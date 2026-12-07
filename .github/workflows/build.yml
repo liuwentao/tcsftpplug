@@ -1,0 +1,54 @@
+name: Build Windows plugin
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: microsoft/setup-msbuild@v3
+        with:
+          msbuild-architecture: x64
+
+      - name: Build 32-bit and 64-bit plugins
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path wfx -Force | Out-Null
+          foreach ($platform in 'Win32', 'x64') {
+            msbuild sftpplug.vcxproj /t:Build /p:Configuration=Release "/p:Platform=$platform" /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0.26100.0
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+          }
+
+      - name: Prepare Total Commander package
+        shell: pwsh
+        run: |
+          foreach ($plugin in 'wfx/sftpplug.wfx', 'wfx/sftpplug.wfx64') {
+            if ((Get-Item -LiteralPath $plugin -ErrorAction Stop).Length -eq 0) {
+              throw "Empty plugin file: $plugin"
+            }
+          }
+          Copy-Item -LiteralPath 'pluginst.inf', 'README.md' -Destination 'wfx'
+
+      - name: Upload plugin package
+        uses: actions/upload-artifact@v7
+        with:
+          name: sftpplug-windows
+          path: |
+            wfx/sftpplug.wfx
+            wfx/sftpplug.wfx64
+            wfx/pluginst.inf
+            wfx/README.md
+          if-no-files-found: error

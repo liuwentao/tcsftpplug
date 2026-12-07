@@ -1,0 +1,5 @@
+[plugininstall]
+description=SFTP plugin with Windows OpenSSH agent support
+type=wfx
+file=sftpplug.wfx
+defaultdir=sftpplug
