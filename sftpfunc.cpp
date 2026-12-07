@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <fcntl.h>
+#include <string>
 #include "sftpfunc.h"
 #include "fsplugin.h"
 #include "multiserver.h"
@@ -195,6 +196,10 @@ HINSTANCE sshlib = NULL;
 BOOL loadOK, loadAgent;
 typedef void (*tlibssh2_agent_set_identity_path)(LIBSSH2_AGENT *agent, const char *path);
 static tlibssh2_agent_set_identity_path SetSshAgentIdentityPath = NULL;
+typedef int (*tlibssh2_userauth_publickey)(LIBSSH2_SESSION *session, const char *username,
+                                         const unsigned char *pubkeydata, size_t pubkeydata_len,
+                                         LIBSSH2_USERAUTH_PUBLICKEY_SIGN_FUNC((*sign_callback)), void **abstract);
+static tlibssh2_userauth_publickey SshUserauthPublickey = NULL;
 
 FARPROC GetProcAddress2(HMODULE hModule, LPCSTR lpProcName)
 {
@@ -483,6 +488,7 @@ BOOL LoadSSHLib()
 
         SetSshAgentIdentityPath =
             (tlibssh2_agent_set_identity_path)GetProcAddress(sshlib, "libssh2_agent_set_identity_path");
+        SshUserauthPublickey = (tlibssh2_userauth_publickey)GetProcAddress(sshlib, "libssh2_userauth_publickey");
 
         SSH_ScpNo2GBLimit =
             (libssh2_version != NULL && libssh2_version(LIBSSH2_VERSION_NUM_64BIT_FILETRANSFER_SCP) != NULL);
@@ -934,13 +940,354 @@ void libssh2_trace_handler_callback(LIBSSH2_SESSION *session, void *param, const
     LogProc(PluginNumber, MSGTYPE_DETAILS, (char *)error);
 }
 
-static LIBSSH2_AGENT *ConnectSshAgent(LIBSSH2_SESSION *session)
+// SSH agent messages and signing flags (RFC 9987).
+enum
 {
-    const char windowsAgentPipe[] = "\\\\.\\pipe\\openssh-ssh-agent";
+    SSH_AGENT_REQUEST_IDENTITIES = 11,
+    SSH_AGENT_IDENTITIES_ANSWER = 12,
+    SSH_AGENT_SIGN_REQUEST = 13,
+    SSH_AGENT_SIGN_RESPONSE = 14,
+    SSH_AGENT_RSA_SHA2_256 = 2,
+    SSH_AGENT_RSA_SHA2_512 = 4,
+    SSH_USERAUTH_REQUEST = 50
+};
+
+static const char windowsAgentPipe[] = "\\\\.\\pipe\\openssh-ssh-agent";
+static const DWORD sshAgentMaxMessageSize = 256 * 1024;
+static const DWORD sshAgentIoTimeout = 5000;
+
+static DWORD ReadSshAgentUInt32(const unsigned char *data)
+{
+    return (DWORD(data[0]) << 24) | (DWORD(data[1]) << 16) | (DWORD(data[2]) << 8) | data[3];
+}
+
+static void WriteSshAgentUInt32(unsigned char *data, DWORD value)
+{
+    data[0] = (unsigned char)(value >> 24);
+    data[1] = (unsigned char)(value >> 16);
+    data[2] = (unsigned char)(value >> 8);
+    data[3] = (unsigned char)value;
+}
+
+struct SshAgentBytes
+{
+    const unsigned char *data;
+    size_t size;
+};
+
+class SshAgentReader
+{
+public:
+    SshAgentReader(const unsigned char *data, size_t size) : remaining{data, size} {}
+
+    bool ReadByte(unsigned char &value)
+    {
+        if (!remaining.size)
+            return false;
+        value = *remaining.data++;
+        --remaining.size;
+        return true;
+    }
+
+    bool ReadUInt32(DWORD &value)
+    {
+        if (remaining.size < 4)
+            return false;
+        value = ReadSshAgentUInt32(remaining.data);
+        remaining.data += 4;
+        remaining.size -= 4;
+        return true;
+    }
+
+    bool ReadString(SshAgentBytes &value)
+    {
+        DWORD length;
+        if (!ReadUInt32(length) || length > remaining.size)
+            return false;
+        value.data = remaining.data;
+        value.size = length;
+        remaining.data += length;
+        remaining.size -= length;
+        return true;
+    }
+
+    SshAgentBytes remaining;
+};
+
+static void AppendSshAgentUInt32(std::vector<unsigned char> &message, DWORD value)
+{
+    unsigned char data[4];
+    WriteSshAgentUInt32(data, value);
+    message.insert(message.end(), data, data + sizeof(data));
+}
+
+static void AppendSshAgentString(std::vector<unsigned char> &message, const SshAgentBytes &value)
+{
+    AppendSshAgentUInt32(message, (DWORD)value.size);
+    message.insert(message.end(), value.data, value.data + value.size);
+}
+
+class WindowsOpenSshAgent
+{
+public:
+    WindowsOpenSshAgent() : pipe(INVALID_HANDLE_VALUE), event(CreateEventA(NULL, TRUE, FALSE, NULL)) {}
+    ~WindowsOpenSshAgent()
+    {
+        if (IsConnected())
+            CloseHandle(pipe);
+        if (event)
+            CloseHandle(event);
+    }
+
+    bool Connect()
+    {
+        if (!event)
+            return false;
+        pipe = OpenPipe();
+        if (pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY &&
+            WaitNamedPipeA(windowsAgentPipe, 1000))
+            pipe = OpenPipe();
+        return IsConnected();
+    }
+
+    bool IsConnected() const { return pipe != INVALID_HANDLE_VALUE; }
+
+    bool Exchange(std::vector<unsigned char> &message)
+    {
+        if (!IsConnected() || message.empty() || message.size() > sshAgentMaxMessageSize)
+            return false;
+
+        unsigned char length[4];
+        WriteSshAgentUInt32(length, (DWORD)message.size());
+        DWORD started = GetTickCount();
+        if (Transfer(length, sizeof(length), true, started) &&
+            Transfer(message.data(), (DWORD)message.size(), true, started) &&
+            Transfer(length, sizeof(length), false, started))
+        {
+            DWORD size = ReadSshAgentUInt32(length);
+            if (size && size <= sshAgentMaxMessageSize)
+            {
+                message.resize(size);
+                if (Transfer(message.data(), size, false, started))
+                    return true;
+            }
+        }
+
+        // The framing of a partial exchange cannot be reused.
+        CloseHandle(pipe);
+        pipe = INVALID_HANDLE_VALUE;
+        return false;
+    }
+
+private:
+    WindowsOpenSshAgent(const WindowsOpenSshAgent &) = delete;
+    WindowsOpenSshAgent &operator=(const WindowsOpenSshAgent &) = delete;
+
+    static HANDLE OpenPipe()
+    {
+        return CreateFileA(windowsAgentPipe, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                           FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+    }
+
+    bool Transfer(unsigned char *data, DWORD size, bool write, DWORD started)
+    {
+        while (size)
+        {
+            DWORD elapsed = GetTickCount() - started;
+            if (elapsed >= sshAgentIoTimeout)
+                return false;
+
+            OVERLAPPED io = {};
+            io.hEvent = event;
+            ResetEvent(event);
+            DWORD transferred = 0;
+            BOOL ok = write ? WriteFile(pipe, data, size, &transferred, &io)
+                            : ReadFile(pipe, data, size, &transferred, &io);
+            if (!ok && GetLastError() == ERROR_IO_PENDING)
+            {
+                if (WaitForSingleObject(event, sshAgentIoTimeout - elapsed) != WAIT_OBJECT_0)
+                {
+                    CancelIo(pipe);
+                    // Wait until Windows releases the stack OVERLAPPED and its buffer.
+                    GetOverlappedResult(pipe, &io, &transferred, TRUE);
+                    return false;
+                }
+                ok = GetOverlappedResult(pipe, &io, &transferred, FALSE);
+            }
+            if (!ok || !transferred || transferred > size)
+                return false;
+            data += transferred;
+            size -= transferred;
+        }
+        return true;
+    }
+
+    HANDLE pipe;
+    HANDLE event;
+};
+
+struct OpenSshAgentKey
+{
+    WindowsOpenSshAgent *agent;
+    SshAgentBytes blob;
+};
+
+static int SignWithWindowsOpenSsh(LIBSSH2_SESSION *, unsigned char **sig, size_t *sig_len,
+                                  const unsigned char *data, size_t data_len, void **abstract)
+{
+    OpenSshAgentKey *key = (OpenSshAgentKey *)*abstract;
+    if (data_len > sshAgentMaxMessageSize || key->blob.size + data_len + 13 > sshAgentMaxMessageSize)
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+
+    // Read the negotiated signing algorithm from the SSH userauth payload.
+    SshAgentReader signedData(data, data_len);
+    SshAgentBytes field, algorithmName;
+    unsigned char type, hasSignature;
+    if (!signedData.ReadString(field) || !signedData.ReadByte(type) || type != SSH_USERAUTH_REQUEST ||
+        !signedData.ReadString(field) || !signedData.ReadString(field) || !signedData.ReadString(field) ||
+        !signedData.ReadByte(hasSignature) || hasSignature != 1 || !signedData.ReadString(algorithmName))
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+
+    std::string algorithm((const char *)algorithmName.data, algorithmName.size);
+    const char certSuffix[] = "-cert-v01@openssh.com";
+    const size_t suffixLength = sizeof(certSuffix) - 1;
+    if (algorithm.size() >= suffixLength &&
+        algorithm.compare(algorithm.size() - suffixLength, suffixLength, certSuffix) == 0)
+    {
+        algorithm.resize(algorithm.size() - suffixLength);
+        if (algorithm.compare(0, 3, "sk-") == 0)
+            algorithm += "@openssh.com";
+    }
+
+    DWORD flags = 0;
+    if (algorithm == "rsa-sha2-256")
+        flags = SSH_AGENT_RSA_SHA2_256;
+    else if (algorithm == "rsa-sha2-512")
+        flags = SSH_AGENT_RSA_SHA2_512;
+
+    std::vector<unsigned char> message;
+    message.reserve(key->blob.size + data_len + 13);
+    message.push_back(SSH_AGENT_SIGN_REQUEST);
+    AppendSshAgentString(message, key->blob);
+    const SshAgentBytes payload = {data, data_len};
+    AppendSshAgentString(message, payload);
+    AppendSshAgentUInt32(message, flags);
+    if (!key->agent->Exchange(message))
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+
+    SshAgentReader reply(message.data(), message.size());
+    SshAgentBytes signatureBlob;
+    if (!reply.ReadByte(type) || type != SSH_AGENT_SIGN_RESPONSE || !reply.ReadString(signatureBlob) ||
+        reply.remaining.size != 0)
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+    SshAgentReader signature(signatureBlob.data, signatureBlob.size);
+    if (!signature.ReadString(algorithmName))
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+    if (algorithmName.size != algorithm.size() || memcmp(algorithmName.data, algorithm.data(), algorithmName.size))
+        return LIBSSH2_ERROR_ALGO_UNSUPPORTED;
+
+    SshAgentBytes encodedSignature = signature.remaining;
+    SshAgentBytes rawSignature;
+    if (!signature.ReadString(rawSignature) || !rawSignature.size)
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+    bool securityKey = algorithm == "sk-ssh-ed25519@openssh.com" || algorithm == "sk-ecdsa-sha2-nistp256@openssh.com";
+    if (signature.remaining.size != (securityKey ? 5u : 0u))
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+    // For security keys libssh2 expects the encoded signature, flags and counter.
+    const SshAgentBytes &result = securityKey ? encodedSignature : rawSignature;
+    *sig = (unsigned char *)myalloc(result.size, abstract);
+    if (!*sig)
+        return LIBSSH2_ERROR_ALLOC;
+    memcpy(*sig, result.data, result.size);
+    *sig_len = result.size;
+    return 0;
+}
+
+static int AuthenticateWindowsOpenSsh(pConnectSettings settings, int *loop, DWORD *lasttime)
+{
+    WindowsOpenSshAgent agent;
+    char status[1024];
+    snprintf(status, sizeof(status), "SSH agent: Windows OpenSSH (%s)", windowsAgentPipe);
+    ShowStatus(status);
+    if (!agent.Connect())
+    {
+        ShowErrorId(IDS_AGENT_OPENSSH_CONNECT);
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+    }
+
+    std::vector<unsigned char> message(1, SSH_AGENT_REQUEST_IDENTITIES);
+    if (!agent.Exchange(message))
+    {
+        ShowErrorId(IDS_AGENT_REQUESTIDENTITIES);
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+    }
+    SshAgentReader reply(message.data(), message.size());
+    unsigned char type;
+    DWORD count;
+    if (!reply.ReadByte(type) || type != SSH_AGENT_IDENTITIES_ANSWER || !reply.ReadUInt32(count) ||
+        count > reply.remaining.size / 8)
+    {
+        ShowErrorId(IDS_AGENT_REQUESTIDENTITIES);
+        return LIBSSH2_ERROR_AGENT_PROTOCOL;
+    }
+    if (!count)
+    {
+        ShowErrorId(IDS_AGENT_OPENSSH_EMPTY);
+        return LIBSSH2_ERROR_AUTHENTICATION_FAILED;
+    }
+
+    int auth = LIBSSH2_ERROR_AUTHENTICATION_FAILED;
+    for (DWORD i = 0; i < count; ++i)
+    {
+        SshAgentBytes blob, comment;
+        if (!reply.ReadString(blob) || !blob.size || !reply.ReadString(comment))
+        {
+            ShowErrorId(IDS_AGENT_NOIDENTITY);
+            return LIBSSH2_ERROR_AGENT_PROTOCOL;
+        }
+        snprintf(status, sizeof(status), "Trying Windows OpenSSH agent key %.*s",
+                 (int)comment.size, (const char *)comment.data);
+        ShowStatus(status);
+        OpenSshAgentKey key = {&agent, blob};
+        void *context = &key;
+        LoadStr(status, IDS_AUTH_PUBKEY);
+        while ((auth = SshUserauthPublickey(settings->session, settings->user, blob.data, blob.size,
+                                            SignWithWindowsOpenSsh, &context)) == LIBSSH2_ERROR_EAGAIN)
+        {
+            if (ProgressLoop(status, 60, 70, loop, lasttime))
+                return auth;
+            IsSocketReadable(settings->sock);
+        }
+        if (auth == 0)
+        {
+            LoadStr(status, IDS_AGENT_AUTHSUCCEEDED);
+            ShowStatus(status);
+            return 0;
+        }
+        SftpLogLastError("Windows OpenSSH agent authentication: ", auth);
+        if (!agent.IsConnected())
+            break;
+    }
+    ShowErrorId(IDS_AGENT_AUTHFAILED);
+    return auth;
+}
+
+static LIBSSH2_AGENT *ConnectSshAgent(LIBSSH2_SESSION *session, SshAgentMode mode)
+{
     const char *paths[] = {NULL, windowsAgentPipe};
     char socketPath[MAX_PATH];
     int attempts = 1;
-    if (SetSshAgentIdentityPath)
+    HWND pageant = NULL;
+    if (mode == SSH_AGENT_PAGEANT)
+    {
+        pageant = FindWindowA("Pageant", "Pageant");
+        if (!pageant)
+            return NULL;
+        // Pageant uses a window, while the other libssh2 backends need a socket path.
+        if (SetSshAgentIdentityPath)
+            paths[0] = "";
+    }
+    else if (SetSshAgentIdentityPath)
     {
         DWORD length = GetEnvironmentVariableA("SSH_AUTH_SOCK", socketPath, sizeof(socketPath));
         if (!length)
@@ -975,10 +1322,19 @@ static LIBSSH2_AGENT *ConnectSshAgent(LIBSSH2_SESSION *session)
             return NULL;
         if (paths[i])
             SetSshAgentIdentityPath(agent, paths[i]);
-        snprintf(status, sizeof(status), "SSH agent requested path: %s", paths[i] ? paths[i] : "(libssh2 default)");
-        ShowStatus(status);
+        if (mode == SSH_AGENT_PAGEANT)
+            ShowStatus("SSH agent: PuTTY Pageant");
+        else
+        {
+            snprintf(status, sizeof(status), "SSH agent requested path: %s", paths[i] ? paths[i] : "(libssh2 default)");
+            ShowStatus(status);
+        }
         if (libssh2_agent_connect(agent) == 0)
-            return agent;
+        {
+            if (!pageant || FindWindowA("Pageant", "Pageant") == pageant)
+                return agent;
+            libssh2_agent_disconnect(agent);
+        }
         libssh2_agent_free(agent);
     }
     return NULL;
@@ -1007,14 +1363,20 @@ int SftpConnect(pConnectSettings ConnectSettings)
         }
     }
 
+    SshAgentMode agentMode = ConnectSettings->agentMode;
     char detailBuf[512];
-    snprintf(detailBuf, sizeof(detailBuf), "Attempting connection - PubKey: %s, PrivKey: %s, UseAgent: %d",
+    snprintf(detailBuf, sizeof(detailBuf), "Attempting connection - PubKey: %s, PrivKey: %s, AgentMode: %d",
              ConnectSettings->pubkeyfile[0] ? ConnectSettings->pubkeyfile : "none",
-             ConnectSettings->privkeyfile[0] ? ConnectSettings->privkeyfile : "none", ConnectSettings->useagent);
+             ConnectSettings->privkeyfile[0] ? ConnectSettings->privkeyfile : "none", (int)agentMode);
     LogConnectionAttempt(ConnectSettings->DisplayName, ConnectSettings->server, ConnectSettings->customport,
                          ConnectSettings->user, ConnectSettings->proxytype, "ATTEMPTING", detailBuf);
 
-    if (!loadAgent && ConnectSettings->useagent)
+    if (agentMode == SSH_AGENT_WINDOWS_OPENSSH && !SshUserauthPublickey)
+    {
+        ShowErrorId(IDS_AGENT_OPENSSH_UNAVAILABLE);
+        return SFTP_FAILED;
+    }
+    if ((agentMode == SSH_AGENT_AUTOMATIC || agentMode == SSH_AGENT_PAGEANT) && !loadAgent)
     {
         char buf[256];
         LoadStr(buf, IDS_SSH2_TOO_OLD);
@@ -1746,10 +2108,16 @@ int SftpConnect(pConnectSettings ConnectSettings)
         {
             ShowStatus("User authenticated without password.");
         }
-        else if (auth_pw & 4 && ConnectSettings->useagent && loadAgent)
+        else if ((auth_pw & 4) && agentMode == SSH_AGENT_WINDOWS_OPENSSH)
+        {
+            auth = AuthenticateWindowsOpenSsh(ConnectSettings, &loop, &lasttime);
+            if (auth != 0 && auth != LIBSSH2_ERROR_EAGAIN)
+                auth_pw &= 3;
+        }
+        else if ((auth_pw & 4) && (agentMode == SSH_AGENT_AUTOMATIC || agentMode == SSH_AGENT_PAGEANT))
         {
             struct libssh2_agent_publickey *identity, *prev_identity = NULL;
-            LIBSSH2_AGENT *agent = ConnectSshAgent(ConnectSettings->session);
+            LIBSSH2_AGENT *agent = ConnectSshAgent(ConnectSettings->session, agentMode);
 
             if (!agent)
             {
@@ -1777,12 +2145,11 @@ int SftpConnect(pConnectSettings ConnectSettings)
                         if (ProgressLoop(buf, 65, 70, &loop, &lasttime))
                             break;
                     }
-                    agent = ConnectSshAgent(ConnectSettings->session);
+                    agent = ConnectSshAgent(ConnectSettings->session, agentMode);
                 }
                 if (!agent)
                 {
-                    LoadStr(buf, IDS_AGENT_CONNECTERROR);
-                    ShowError(buf);
+                    ShowErrorId(agentMode == SSH_AGENT_PAGEANT ? IDS_AGENT_PAGEANT_CONNECT : IDS_AGENT_CONNECTERROR);
                     auth = -1;
                 }
             }
@@ -2613,7 +2980,8 @@ static void ApplySshConfigMatch(const SshConfigMatch &match, const char *request
         strlcpy(ConnectResults->user, match.user, sizeof(ConnectResults->user) - 1);
 
     // Identity (private key) file, plus its matching .pub file if one exists.
-    if (ConnectResults->privkeyfile[0] == 0 && match.identityFile[0] != 0 && !ConnectResults->useagent)
+    if (ConnectResults->privkeyfile[0] == 0 && match.identityFile[0] != 0 &&
+        ConnectResults->agentMode == SSH_AGENT_NONE)
     {
         strlcpy(ConnectResults->privkeyfile, match.identityFile, sizeof(ConnectResults->privkeyfile) - 1);
         if (ConnectResults->pubkeyfile[0] == 0)
@@ -2748,7 +3116,8 @@ BOOL LoadServerSettings(char *DisplayName, pConnectSettings ConnectResults)
                             sizeof(ConnectResults->pubkeyfile) - 1, gIniFileName);
     GetPrivateProfileString(DisplayName, "privkeyfile", "", ConnectResults->privkeyfile,
                             sizeof(ConnectResults->privkeyfile) - 1, gIniFileName);
-    ConnectResults->useagent = GetPrivateProfileInt(gDisplayName, "useagent", 0, gIniFileName) != 0;
+    UINT agentMode = GetPrivateProfileInt(gDisplayName, "useagent", SSH_AGENT_NONE, gIniFileName);
+    ConnectResults->agentMode = agentMode <= SSH_AGENT_WINDOWS_OPENSSH ? (SshAgentMode)agentMode : SSH_AGENT_AUTOMATIC;
 
     GetPrivateProfileString(DisplayName, "filemod", "644", modbuf, sizeof(modbuf) - 1, gIniFileName);
     ConnectResults->filemod = strtol(modbuf, NULL, 8);
@@ -2778,7 +3147,7 @@ BOOL LoadServerSettings(char *DisplayName, pConnectSettings ConnectResults)
     {
         if (strcmp(szPassword, "!") == 0)
             ConnectResults->protectedpassword.length = -1; // signals password stored with master password
-        else if (!ConnectResults->useagent)
+        else if (ConnectResults->agentMode == SSH_AGENT_NONE)
         {
             char password[MAX_PASSWORD];
             DecryptString(szPassword, password, countof(password));
@@ -2798,6 +3167,14 @@ BOOL LoadServerSettings(char *DisplayName, pConnectSettings ConnectResults)
 
 int codepagelist[] = {-1,   -2,   0,   1,   2,   1250, 1251, 1252, 1253, 1254,  1255, 1256,
                       1257, 1258, 936, 950, 932, 949,  874,  437,  850,  20866, -3,   -4};
+
+static SshAgentMode SelectedAgentMode(HWND hWnd)
+{
+    LRESULT index = SendDlgItemMessage(hWnd, IDC_AGENTMODE, CB_GETCURSEL, 0, 0);
+    if (index == CB_ERR)
+        return SSH_AGENT_NONE;
+    return (SshAgentMode)SendDlgItemMessage(hWnd, IDC_AGENTMODE, CB_GETITEMDATA, index, 0);
+}
 
 void EnableKeyFileControls(HWND hWnd, BOOL enable)
 {
@@ -3111,6 +3488,29 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
         SendDlgItemMessage(hWnd, IDC_DEFAULTCOMBO, CB_SETCURSEL, 0, 0);
         serverfieldchangedbyuser = false;
 
+        const struct { SshAgentMode mode; int label; } agentOptions[] = {
+            {SSH_AGENT_NONE, IDS_AGENT_MODE_NONE},
+            {SSH_AGENT_PAGEANT, IDS_AGENT_MODE_PAGEANT},
+            {SSH_AGENT_WINDOWS_OPENSSH, IDS_AGENT_MODE_OPENSSH},
+            {SSH_AGENT_AUTOMATIC, IDS_AGENT_MODE_AUTOMATIC},
+        };
+        LRESULT selectedAgent = 0;
+        for (int option = 0; option < countof(agentOptions); ++option)
+        {
+            SshAgentMode mode = agentOptions[option].mode;
+            if (mode == SSH_AGENT_AUTOMATIC && gConnectResults->agentMode != SSH_AGENT_AUTOMATIC)
+                continue;
+            LoadStr(strbuf, agentOptions[option].label);
+            LRESULT index = SendDlgItemMessage(hWnd, IDC_AGENTMODE, CB_ADDSTRING, 0, (LPARAM)strbuf);
+            if (index < 0)
+                continue;
+            SendDlgItemMessage(hWnd, IDC_AGENTMODE, CB_SETITEMDATA, index, mode);
+            if (mode == gConnectResults->agentMode)
+                selectedAgent = index;
+        }
+        SendDlgItemMessage(hWnd, IDC_AGENTMODE, CB_SETCURSEL, selectedAgent, 0);
+        EnableKeyFileControls(hWnd, SelectedAgentMode(hWnd) == SSH_AGENT_NONE);
+
         LoadStr(strbuf, IDS_AUTO);
         SendDlgItemMessage(hWnd, IDC_UTF8, CB_ADDSTRING, 0, (LPARAM)&strbuf);
         for (i = IDS_UTF8; i <= IDS_OTHER; i++)
@@ -3150,11 +3550,6 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
 
             SetDlgItemText(hWnd, IDC_USERNAME, gConnectResults->user);
 
-            if (gConnectResults->useagent)
-            {
-                CheckDlgButton(hWnd, IDC_USEAGENT, BST_CHECKED);
-                EnableKeyFileControls(hWnd, false);
-            }
             if (gConnectResults->detailedlog)
                 CheckDlgButton(hWnd, IDC_DETAILED_LOG, BST_CHECKED);
             if (gConnectResults->compressed)
@@ -3203,9 +3598,8 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
             if (gConnectResults->protectedpassword.length == -1 && CryptProc)
             {
                 password[0] = 0;
-                if (/*!gConnectResults->useagent &&*/ CryptProc(PluginNumber, CryptoNumber,
-                                                                FS_CRYPT_LOAD_PASSWORD_NO_UI, gDisplayName, password,
-                                                                countof(password) - 1) == FS_FILE_OK)
+                if (CryptProc(PluginNumber, CryptoNumber, FS_CRYPT_LOAD_PASSWORD_NO_UI, gDisplayName, password,
+                              countof(password) - 1) == FS_FILE_OK)
                 {
                     SetDlgItemText(hWnd, IDC_PASSWORD, password);
                     EncodeProtectedPassword(&gConnectResults->protectedpassword, password);
@@ -3304,7 +3698,7 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
 
             GetDlgItemText(hWnd, IDC_PUBKEY, gConnectResults->pubkeyfile, sizeof(gConnectResults->pubkeyfile) - 1);
             GetDlgItemText(hWnd, IDC_PRIVKEY, gConnectResults->privkeyfile, sizeof(gConnectResults->privkeyfile) - 1);
-            gConnectResults->useagent = IsDlgButtonChecked(hWnd, IDC_USEAGENT);
+            gConnectResults->agentMode = SelectedAgentMode(hWnd);
 
             gConnectResults->detailedlog = IsDlgButtonChecked(hWnd, IDC_DETAILED_LOG);
             gConnectResults->compressed = IsDlgButtonChecked(hWnd, IDC_COMPRESS);
@@ -3409,7 +3803,9 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
                 WritePrivateProfileString(gDisplayName, "privkeyfile",
                                           gConnectResults->privkeyfile[0] ? gConnectResults->privkeyfile : NULL,
                                           gIniFileName);
-                WritePrivateProfileString(gDisplayName, "useagent", gConnectResults->useagent ? "1" : NULL,
+                _itoa_s((int)gConnectResults->agentMode, modbuf, sizeof(modbuf), 10);
+                WritePrivateProfileString(gDisplayName, "useagent",
+                                          gConnectResults->agentMode == SSH_AGENT_NONE ? NULL : modbuf,
                                           gIniFileName);
 
                 _itoa_s(gConnectResults->filemod, modbuf, sizeof(modbuf), 8);
@@ -3551,8 +3947,9 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
             }
             break;
         }
-        case IDC_USEAGENT: {
-            EnableKeyFileControls(hWnd, !IsDlgButtonChecked(hWnd, IDC_USEAGENT));
+        case IDC_AGENTMODE: {
+            if (HIWORD(wParam) == CBN_SELCHANGE)
+                EnableKeyFileControls(hWnd, SelectedAgentMode(hWnd) == SSH_AGENT_NONE);
             break;
         }
         case IDC_PROXYCOMBO: {
@@ -3666,7 +4063,7 @@ void *SftpConnectToServer(char *DisplayName, char *inifilename, pProtectedPasswo
             EncodeProtectedPassword(&gConnectResults->protectedpassword, password);
             OverwriteWithZeroes(password, sizeof(password));
         }
-        else if (ConnectSettings.useagent || gConnectResults->protectedpassword.length == 0)
+        else if (ConnectSettings.agentMode != SSH_AGENT_NONE || gConnectResults->protectedpassword.length == 0)
             ConnectSettings.passSaveMode = 0;
         else
             ConnectSettings.passSaveMode = 2;

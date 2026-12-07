@@ -134,6 +134,14 @@
 #define IDS_NO_2GB_SUPPORT              259
 #define IDS_HELP_PASSWORD               260
 #define IDS_AGENT_EMPTY                 261
+#define IDS_AGENT_MODE_NONE             262
+#define IDS_AGENT_MODE_PAGEANT          263
+#define IDS_AGENT_MODE_OPENSSH          264
+#define IDS_AGENT_MODE_AUTOMATIC        265
+#define IDS_AGENT_PAGEANT_CONNECT       266
+#define IDS_AGENT_OPENSSH_CONNECT       267
+#define IDS_AGENT_OPENSSH_EMPTY         268
+#define IDS_AGENT_OPENSSH_UNAVAILABLE   269
 #define IDC_CONNECTTO                   1000
 #define IDC_USERNAME                    1001
 #define IDC_PASSWORD                    1002
@@ -190,7 +198,7 @@
 #define IDC_SOCKS4APROXY                1041
 #define IDC_SOCKS5PROXY                 1042
 #define IDC_SYSTEM                      1043
-#define IDC_USEAGENT                    1044
+#define IDC_AGENTMODE                   1044
 #define IDC_CERTFRAME                   1045
 #define IDC_STATICPUB                   1046
 #define IDC_STATICPEM                   1047

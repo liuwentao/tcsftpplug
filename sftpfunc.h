@@ -44,6 +44,15 @@ typedef struct
     int length;
 } tProtectedPassword, *pProtectedPassword;
 
+// Values of the useagent setting in sftpplug.ini.
+enum SshAgentMode
+{
+    SSH_AGENT_NONE = 0,
+    SSH_AGENT_AUTOMATIC = 1,
+    SSH_AGENT_PAGEANT = 2,
+    SSH_AGENT_WINDOWS_OPENSSH = 3
+};
+
 typedef struct
 {
     char DisplayName[MAX_PATH];
@@ -62,7 +71,7 @@ typedef struct
     LIBSSH2_SESSION *session;
     LIBSSH2_SFTP *sftpsession;
 
-    BOOL useagent;
+    SshAgentMode agentMode;
     int protocoltype; // 0 = auto, 1 = IPv4, 2 = IPv6, 3 = SSH config
     int servernamelen;
     unsigned short customport;

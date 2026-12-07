@@ -6,7 +6,7 @@
 
 在 GitHub 仓库的 **Actions → Build Windows plugin** 中打开一次成功的运行，下载 **sftpplug-windows**。在 Total Commander 中打开下载的 ZIP 即可启动安装。ZIP 包含 `sftpplug.wfx` 和 `sftpplug.wfx64`，Total Commander 会按自身位数加载插件。[Total Commander 插件安装说明](https://www.ghisler.ch/wiki/index.php?title=Plugins#Plugin_installation)
 
-插件在运行时加载 `libssh2.dll`。构建包只包含插件及安装文件。首次安装时可从原版 SFTP 插件包复制同位数的运行库。32 位库放在插件目录，64 位库可放在同目录下的 `64` 子目录。Windows OpenSSH 认证需要带该后端的 libssh2，最低为 1.10.0。[原版插件下载](https://www.ghisler.com/plugins.htm) · [libssh2 版本记录](https://libssh2.org/changes.html)
+插件在运行时加载 `libssh2.dll`。构建包只包含插件及安装文件。首次安装时可从原版 SFTP 插件包复制同位数的运行库。32 位库放在插件目录，64 位库可放在同目录下的 `64` 子目录。Windows OpenSSH 认证使用 libssh2 导出的 `libssh2_userauth_publickey` 接口。[原版插件下载](https://www.ghisler.com/plugins.htm) · [libssh2 版本记录](https://libssh2.org/changes.html)
 
 ## 使用 Windows OpenSSH agent
 
@@ -24,7 +24,9 @@
    & "$env:WINDIR\System32\OpenSSH\ssh-add.exe" -l
    ```
 
-3. 在 Total Commander 的 SFTP 连接属性中勾选 **Use SSH agent (Pageant / OpenSSH)**。Windows agent 默认使用 `\\.\pipe\openssh-ssh-agent`。两种 agent 同时运行时，libssh2 优先使用 Pageant。验证 Windows agent 登录时可先退出 Pageant。[Microsoft OpenSSH 密钥管理](https://learn.microsoft.com/windows-server/administration/openssh/openssh_keymanagement)
+3. 在 Total Commander 的 SFTP 连接属性中选择 **Windows OpenSSH**。插件直接使用 `\\.\pipe\openssh-ssh-agent`，两个 agent 可以同时运行。[Microsoft OpenSSH 密钥管理](https://learn.microsoft.com/windows-server/administration/openssh/openssh_keymanagement)
+
+通过 Pageant 登录时，在连接属性中选择 **PuTTY Pageant**。使用密码或密钥文件时，选择 **No SSH agent**。启用了旧版 agent 复选框的连接会显示 **Automatic SSH agent (legacy setting)**。可以为这些连接选择具体的 agent 并保存。
 
 ## 本地构建
 
