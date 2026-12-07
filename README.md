@@ -1,42 +1,44 @@
-# Total Commander SFTP 插件
+# Total Commander SFTP Plugin
 
-本项目基于 Christian Ghisler 的 Total Commander SFTP 插件 3.20 beta 1 源码（`sftpplug_src_320b1.zip`），增加了对 Windows 自带 OpenSSH Authentication Agent 的支持。原有 Pageant 认证仍可使用。[上游源码发布帖](https://www.ghisler.ch/board/viewtopic.php?p=490424#p490424)
+English · [简体中文](https://github.com/liuwentao/tcsftpplug/blob/main/README.zh-CN.md)
 
-## 下载与安装
+This project is based on Christian Ghisler's Total Commander SFTP plugin 3.20 beta 1 source release (`sftpplug_src_320b1.zip`). It adds support for the OpenSSH Authentication Agent built into Windows and retains PuTTY Pageant support. [Upstream source release](https://www.ghisler.ch/board/viewtopic.php?p=490424#p490424)
 
-从 GitHub 仓库的 **Releases** 下载 `sftpplug-windows.zip`，或者在 **Actions → Build Windows plugin** 的一次成功运行中下载 **sftpplug-windows**。在 Total Commander 中打开下载的 ZIP 即可启动安装。ZIP 包含 `sftpplug.wfx` 和 `sftpplug.wfx64`，Total Commander 会按自身位数加载插件。[Total Commander 插件安装说明](https://www.ghisler.ch/wiki/index.php?title=Plugins#Plugin_installation)
+## Download and installation
 
-插件在运行时加载 `libssh2.dll`。构建包只包含插件及安装文件。首次安装时可从原版 SFTP 插件包复制同位数的运行库。32 位库放在插件目录，64 位库可放在同目录下的 `64` 子目录。Windows OpenSSH 认证使用 libssh2 导出的 `libssh2_userauth_publickey` 接口。[原版插件下载](https://www.ghisler.com/plugins.htm) · [libssh2 版本记录](https://libssh2.org/changes.html)
+Download `sftpplug-windows.zip` from this repository's **Releases**, or download the **sftpplug-windows** artifact from a successful run under **Actions → Build Windows plugin**. Open the downloaded ZIP in Total Commander to start installation. The ZIP contains `sftpplug.wfx` and `sftpplug.wfx64`. Total Commander loads the version that matches its architecture. [Total Commander plugin installation guide](https://www.ghisler.ch/wiki/index.php?title=Plugins#Plugin_installation)
 
-## 使用 Windows OpenSSH agent
+The plugin loads `libssh2.dll` at runtime. The build package contains the plugin and its installation files. For a first-time installation, copy the matching runtime libraries from the original SFTP plugin package. Place the 32-bit library in the plugin directory and the 64-bit library in its `64` subdirectory. Windows OpenSSH authentication uses the `libssh2_userauth_publickey` export. [Original plugin download](https://www.ghisler.com/plugins.htm) · [libssh2 changelog](https://libssh2.org/changes.html)
 
-1. 确认 Windows 已安装 OpenSSH 客户端。在管理员 PowerShell 中启用并启动服务。
+## Using the Windows OpenSSH agent
+
+1. Make sure the Windows OpenSSH client is installed. Enable and start the agent service in an elevated PowerShell session.
 
    ```powershell
    Set-Service -Name ssh-agent -StartupType Manual
    Start-Service -Name ssh-agent
    ```
 
-2. 用运行 Total Commander 的同一个 Windows 账户加载已获服务器授权的密钥，并确认它出现在 agent 中。以下命令使用 Windows 自带的 `ssh-add.exe`，私钥路径按实际情况修改。
+2. From the same Windows account that runs Total Commander, load a key authorized by the server and confirm that it appears in the agent. Replace the private key path below with your own.
 
    ```powershell
    & "$env:WINDIR\System32\OpenSSH\ssh-add.exe" "$env:USERPROFILE\.ssh\id_ed25519"
    & "$env:WINDIR\System32\OpenSSH\ssh-add.exe" -l
    ```
 
-3. 在 Total Commander 的 SFTP 连接属性中选择 **Windows OpenSSH**。插件直接使用 `\\.\pipe\openssh-ssh-agent`，两个 agent 可以同时运行。[Microsoft OpenSSH 密钥管理](https://learn.microsoft.com/windows-server/administration/openssh/openssh_keymanagement)
+3. Select **Windows OpenSSH** in the SFTP connection properties. The plugin connects directly to `\\.\pipe\openssh-ssh-agent`. Both agents can run at the same time. [Microsoft OpenSSH key management](https://learn.microsoft.com/windows-server/administration/openssh/openssh_keymanagement)
 
-在连接属性中选择 **Automatic (OpenSSH first)** 时，插件优先使用 Windows OpenSSH。OpenSSH agent 不可用或没有密钥时，插件会尝试 PuTTY Pageant。此前保存为自动识别的连接也使用此顺序。要固定使用某个后端，可直接选择 **Windows OpenSSH** 或 **PuTTY Pageant**。使用密码或密钥文件时，选择 **No SSH agent**。
+With **Automatic (OpenSSH first)** selected, the plugin tries Windows OpenSSH first. If the OpenSSH agent is unavailable or has no keys, the plugin tries PuTTY Pageant. Existing connections saved with automatic selection use the same order. Select **Windows OpenSSH** or **PuTTY Pageant** to use a specific agent. For password or key file authentication, select **No SSH agent**.
 
-## 设置默认远程目录
+## Setting a default remote directory
 
-在 Total Commander 的 SFTP 连接属性中，将 **Default remote directory** 填为远程绝对路径，例如 `/home/lwt`。保存后，断开已打开的连接，再从 SFTP 连接列表打开，即可进入指定目录。
+In the SFTP connection properties, enter an absolute remote path such as `/home/lwt` in **Default remote directory**. Save the settings, disconnect any open session, and reopen the connection from the SFTP connection list.
 
-如果连接地址也带有路径，插件优先使用此字段。留空时沿用地址中的路径，地址中也没有路径时打开远程根目录。快速连接可设置本次打开的目录。
+The default directory takes precedence over any path in the server address. If the field is empty, the plugin uses the path in the server address when available and opens the remote root otherwise. In Quick Connect, the setting applies to the current connection only.
 
-## 本地构建
+## Building locally
 
-安装 Visual Studio 2022 的 **使用 C++ 的桌面开发** 工作负载、MSVC v143 和 Windows SDK 10.0.26100.0。在 Developer PowerShell 中运行与 GitHub Actions 相同的构建命令。
+Install the **Desktop development with C++** workload in Visual Studio 2022, MSVC v143, and Windows SDK 10.0.26100.0. Run the same build commands as GitHub Actions in Developer PowerShell.
 
 ```powershell
 New-Item -ItemType Directory -Path wfx -Force | Out-Null
@@ -44,8 +46,8 @@ msbuild sftpplug.vcxproj /t:Build /p:Configuration=Release /p:Platform=Win32 /p:
 msbuild sftpplug.vcxproj /t:Build /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0.26100.0
 ```
 
-构建输出为 `wfx/sftpplug.wfx` 和 `wfx/sftpplug.wfx64`。工作流在推送、拉取请求或手动触发时构建两种版本，并用 `pluginst.inf` 生成可供 Total Commander 安装的下载包。
+The build outputs are `wfx/sftpplug.wfx` and `wfx/sftpplug.wfx64`. The workflow builds both versions on pushes, pull requests, and manual runs, and uses `pluginst.inf` to package them for installation in Total Commander.
 
-## 发布 Release
+## Publishing a release
 
-将新 Git tag 推送到 GitHub 后，工作流会在两种插件构建成功时为该 tag 创建 Release，并上传 `sftpplug-windows.zip`。分支推送、拉取请求、手动触发和更新已有 tag 只生成构建产物。
+When a new Git tag is pushed to GitHub and both plugin builds succeed, the workflow creates a release for that tag and uploads `sftpplug-windows.zip`. Branch pushes, pull requests, manual runs, and updates to existing tags only produce build artifacts.
