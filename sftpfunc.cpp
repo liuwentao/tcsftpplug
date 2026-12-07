@@ -936,21 +936,37 @@ void libssh2_trace_handler_callback(LIBSSH2_SESSION *session, void *param, const
 
 static LIBSSH2_AGENT *ConnectSshAgent(LIBSSH2_SESSION *session)
 {
-    const char *paths[] = {NULL, "\\\\.\\pipe\\openssh-ssh-agent"};
+    const char windowsAgentPipe[] = "\\\\.\\pipe\\openssh-ssh-agent";
+    const char *paths[] = {NULL, windowsAgentPipe};
+    char socketPath[MAX_PATH];
     int attempts = 1;
     if (SetSshAgentIdentityPath)
     {
-        char socketPath[MAX_PATH];
         DWORD length = GetEnvironmentVariableA("SSH_AUTH_SOCK", socketPath, sizeof(socketPath));
-        if (length)
+        if (!length)
+            paths[0] = windowsAgentPipe;
+        else
         {
             attempts = 2;
+            if (length < sizeof(socketPath))
+                paths[0] = socketPath;
             const char pipePrefix[] = "\\\\.\\pipe\\";
             // Prefer the native pipe over inherited Unix-style socket paths.
-            if (length >= sizeof(socketPath) || _strnicmp(socketPath, pipePrefix, sizeof(pipePrefix) - 1) != 0)
+            if (!paths[0] || _strnicmp(paths[0], pipePrefix, sizeof(pipePrefix) - 1) != 0)
                 std::swap(paths[0], paths[1]);
+            else if (_stricmp(paths[0], windowsAgentPipe) == 0)
+                attempts = 1;
         }
     }
+
+    char dllPath[MAX_PATH];
+    DWORD dllPathLength = GetModuleFileNameA(sshlib, dllPath, sizeof(dllPath));
+    const char *version = libssh2_version ? libssh2_version(0) : NULL;
+    char status[2 * MAX_PATH];
+    snprintf(status, sizeof(status), "SSH agent library: %s (%s)",
+             dllPathLength && dllPathLength < sizeof(dllPath) ? dllPath : "libssh2.dll",
+             version ? version : "unknown version");
+    ShowStatus(status);
 
     for (int i = 0; i < attempts; ++i)
     {
@@ -959,6 +975,8 @@ static LIBSSH2_AGENT *ConnectSshAgent(LIBSSH2_SESSION *session)
             return NULL;
         if (paths[i])
             SetSshAgentIdentityPath(agent, paths[i]);
+        snprintf(status, sizeof(status), "SSH agent requested path: %s", paths[i] ? paths[i] : "(libssh2 default)");
+        ShowStatus(status);
         if (libssh2_agent_connect(agent) == 0)
             return agent;
         libssh2_agent_free(agent);
@@ -1770,11 +1788,11 @@ int SftpConnect(pConnectSettings ConnectSettings)
             }
             if (agent)
             {
-                if (libssh2_agent_list_identities(agent))
+                auth = libssh2_agent_list_identities(agent);
+                if (auth)
                 {
-                    LoadStr(buf, IDS_AGENT_REQUESTIDENTITIES);
-                    ShowError(buf);
-                    auth = -1;
+                    SftpLogLastError("libssh2_agent_list_identities: ", auth);
+                    ShowErrorId(IDS_AGENT_REQUESTIDENTITIES);
                 }
                 else
                 {
@@ -1783,8 +1801,7 @@ int SftpConnect(pConnectSettings ConnectSettings)
                         auth = libssh2_agent_get_identity(agent, &identity, prev_identity);
                         if (auth == 1)
                         {
-                            LoadStr(buf, IDS_AGENT_AUTHFAILED);
-                            ShowError(buf);
+                            ShowErrorId(prev_identity ? IDS_AGENT_AUTHFAILED : IDS_AGENT_EMPTY);
                             break;
                         }
                         if (auth < 0)

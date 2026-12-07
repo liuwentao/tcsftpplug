@@ -133,6 +133,7 @@
 #define IDS_STRING258                   258
 #define IDS_NO_2GB_SUPPORT              259
 #define IDS_HELP_PASSWORD               260
+#define IDS_AGENT_EMPTY                 261
 #define IDC_CONNECTTO                   1000
 #define IDC_USERNAME                    1001
 #define IDC_PASSWORD                    1002
