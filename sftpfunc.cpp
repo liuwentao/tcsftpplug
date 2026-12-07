@@ -1203,15 +1203,23 @@ static int SignWithWindowsOpenSsh(LIBSSH2_SESSION *, unsigned char **sig, size_t
     return 0;
 }
 
-static int AuthenticateWindowsOpenSsh(pConnectSettings settings, int *loop, DWORD *lasttime)
+static int AuthenticateWindowsOpenSsh(pConnectSettings settings, int *loop, DWORD *lasttime,
+                                     int &unavailableReason)
 {
+    unavailableReason = 0;
+    if (!SshUserauthPublickey)
+    {
+        unavailableReason = IDS_AGENT_OPENSSH_UNAVAILABLE;
+        return LIBSSH2_ERROR_METHOD_NOT_SUPPORTED;
+    }
+
     WindowsOpenSshAgent agent;
     char status[1024];
     snprintf(status, sizeof(status), "SSH agent: Windows OpenSSH (%s)", windowsAgentPipe);
     ShowStatus(status);
     if (!agent.Connect())
     {
-        ShowErrorId(IDS_AGENT_OPENSSH_CONNECT);
+        unavailableReason = IDS_AGENT_OPENSSH_CONNECT;
         return LIBSSH2_ERROR_AGENT_PROTOCOL;
     }
 
@@ -1232,7 +1240,7 @@ static int AuthenticateWindowsOpenSsh(pConnectSettings settings, int *loop, DWOR
     }
     if (!count)
     {
-        ShowErrorId(IDS_AGENT_OPENSSH_EMPTY);
+        unavailableReason = IDS_AGENT_OPENSSH_EMPTY;
         return LIBSSH2_ERROR_AUTHENTICATION_FAILED;
     }
 
@@ -1272,39 +1280,11 @@ static int AuthenticateWindowsOpenSsh(pConnectSettings settings, int *loop, DWOR
     return auth;
 }
 
-static LIBSSH2_AGENT *ConnectSshAgent(LIBSSH2_SESSION *session, SshAgentMode mode)
+static LIBSSH2_AGENT *ConnectPageantAgent(LIBSSH2_SESSION *session)
 {
-    const char *paths[] = {NULL, windowsAgentPipe};
-    char socketPath[MAX_PATH];
-    int attempts = 1;
-    HWND pageant = NULL;
-    if (mode == SSH_AGENT_PAGEANT)
-    {
-        pageant = FindWindowA("Pageant", "Pageant");
-        if (!pageant)
-            return NULL;
-        // Pageant uses a window, while the other libssh2 backends need a socket path.
-        if (SetSshAgentIdentityPath)
-            paths[0] = "";
-    }
-    else if (SetSshAgentIdentityPath)
-    {
-        DWORD length = GetEnvironmentVariableA("SSH_AUTH_SOCK", socketPath, sizeof(socketPath));
-        if (!length)
-            paths[0] = windowsAgentPipe;
-        else
-        {
-            attempts = 2;
-            if (length < sizeof(socketPath))
-                paths[0] = socketPath;
-            const char pipePrefix[] = "\\\\.\\pipe\\";
-            // Prefer the native pipe over inherited Unix-style socket paths.
-            if (!paths[0] || _strnicmp(paths[0], pipePrefix, sizeof(pipePrefix) - 1) != 0)
-                std::swap(paths[0], paths[1]);
-            else if (_stricmp(paths[0], windowsAgentPipe) == 0)
-                attempts = 1;
-        }
-    }
+    HWND pageant = FindWindowA("Pageant", "Pageant");
+    if (!pageant)
+        return NULL;
 
     char dllPath[MAX_PATH];
     DWORD dllPathLength = GetModuleFileNameA(sshlib, dllPath, sizeof(dllPath));
@@ -1315,28 +1295,20 @@ static LIBSSH2_AGENT *ConnectSshAgent(LIBSSH2_SESSION *session, SshAgentMode mod
              version ? version : "unknown version");
     ShowStatus(status);
 
-    for (int i = 0; i < attempts; ++i)
+    LIBSSH2_AGENT *agent = libssh2_agent_init(session);
+    if (!agent)
+        return NULL;
+    // Pageant uses a window; an empty socket path disables the other backends.
+    if (SetSshAgentIdentityPath)
+        SetSshAgentIdentityPath(agent, "");
+    ShowStatus("SSH agent: PuTTY Pageant");
+    if (libssh2_agent_connect(agent) == 0)
     {
-        LIBSSH2_AGENT *agent = libssh2_agent_init(session);
-        if (!agent)
-            return NULL;
-        if (paths[i])
-            SetSshAgentIdentityPath(agent, paths[i]);
-        if (mode == SSH_AGENT_PAGEANT)
-            ShowStatus("SSH agent: PuTTY Pageant");
-        else
-        {
-            snprintf(status, sizeof(status), "SSH agent requested path: %s", paths[i] ? paths[i] : "(libssh2 default)");
-            ShowStatus(status);
-        }
-        if (libssh2_agent_connect(agent) == 0)
-        {
-            if (!pageant || FindWindowA("Pageant", "Pageant") == pageant)
-                return agent;
-            libssh2_agent_disconnect(agent);
-        }
-        libssh2_agent_free(agent);
+        if (FindWindowA("Pageant", "Pageant") == pageant)
+            return agent;
+        libssh2_agent_disconnect(agent);
     }
+    libssh2_agent_free(agent);
     return NULL;
 }
 
@@ -1376,7 +1348,8 @@ int SftpConnect(pConnectSettings ConnectSettings)
         ShowErrorId(IDS_AGENT_OPENSSH_UNAVAILABLE);
         return SFTP_FAILED;
     }
-    if ((agentMode == SSH_AGENT_AUTOMATIC || agentMode == SSH_AGENT_PAGEANT) && !loadAgent)
+    if (!loadAgent && (agentMode == SSH_AGENT_PAGEANT ||
+                       (agentMode == SSH_AGENT_AUTOMATIC && !SshUserauthPublickey)))
     {
         char buf[256];
         LoadStr(buf, IDS_SSH2_TOO_OLD);
@@ -2104,20 +2077,27 @@ int SftpConnect(pConnectSettings ConnectSettings)
         }
 
         auth = 0;
-        if (libssh2_userauth_authenticated(ConnectSettings->session))
+        const bool authenticated = libssh2_userauth_authenticated(ConnectSettings->session) != 0;
+        const bool tryOpenSsh = !authenticated && (auth_pw & 4) &&
+            (agentMode == SSH_AGENT_AUTOMATIC || agentMode == SSH_AGENT_WINDOWS_OPENSSH);
+        int openSshUnavailable = 0;
+        if (tryOpenSsh)
+            auth = AuthenticateWindowsOpenSsh(ConnectSettings, &loop, &lasttime, openSshUnavailable);
+        const bool fallbackToPageant = agentMode == SSH_AGENT_AUTOMATIC && openSshUnavailable && loadAgent;
+
+        if (authenticated)
         {
             ShowStatus("User authenticated without password.");
         }
-        else if ((auth_pw & 4) && agentMode == SSH_AGENT_WINDOWS_OPENSSH)
+        else if ((auth_pw & 4) && (agentMode == SSH_AGENT_PAGEANT || fallbackToPageant))
         {
-            auth = AuthenticateWindowsOpenSsh(ConnectSettings, &loop, &lasttime);
-            if (auth != 0 && auth != LIBSSH2_ERROR_EAGAIN)
-                auth_pw &= 3;
-        }
-        else if ((auth_pw & 4) && (agentMode == SSH_AGENT_AUTOMATIC || agentMode == SSH_AGENT_PAGEANT))
-        {
+            if (fallbackToPageant)
+            {
+                LoadStr(buf, IDS_AGENT_FALLBACK_PAGEANT);
+                ShowStatus(buf);
+            }
             struct libssh2_agent_publickey *identity, *prev_identity = NULL;
-            LIBSSH2_AGENT *agent = ConnectSshAgent(ConnectSettings->session, agentMode);
+            LIBSSH2_AGENT *agent = ConnectPageantAgent(ConnectSettings->session);
 
             if (!agent)
             {
@@ -2145,11 +2125,11 @@ int SftpConnect(pConnectSettings ConnectSettings)
                         if (ProgressLoop(buf, 65, 70, &loop, &lasttime))
                             break;
                     }
-                    agent = ConnectSshAgent(ConnectSettings->session, agentMode);
+                    agent = ConnectPageantAgent(ConnectSettings->session);
                 }
                 if (!agent)
                 {
-                    ShowErrorId(agentMode == SSH_AGENT_PAGEANT ? IDS_AGENT_PAGEANT_CONNECT : IDS_AGENT_CONNECTERROR);
+                    ShowErrorId(IDS_AGENT_PAGEANT_CONNECT);
                     auth = -1;
                 }
             }
@@ -2210,6 +2190,13 @@ int SftpConnect(pConnectSettings ConnectSettings)
                 libssh2_agent_disconnect(agent);
                 libssh2_agent_free(agent);
             }
+        }
+        else if (tryOpenSsh)
+        {
+            if (openSshUnavailable)
+                ShowErrorId(openSshUnavailable);
+            if (auth != 0 && auth != LIBSSH2_ERROR_EAGAIN)
+                auth_pw &= 3;
         }
         else if (auth_pw & 4 && ConnectSettings->privkeyfile[0])
         {
@@ -3490,16 +3477,14 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
 
         const struct { SshAgentMode mode; int label; } agentOptions[] = {
             {SSH_AGENT_NONE, IDS_AGENT_MODE_NONE},
+            {SSH_AGENT_AUTOMATIC, IDS_AGENT_MODE_AUTOMATIC},
             {SSH_AGENT_PAGEANT, IDS_AGENT_MODE_PAGEANT},
             {SSH_AGENT_WINDOWS_OPENSSH, IDS_AGENT_MODE_OPENSSH},
-            {SSH_AGENT_AUTOMATIC, IDS_AGENT_MODE_AUTOMATIC},
         };
         LRESULT selectedAgent = 0;
         for (int option = 0; option < countof(agentOptions); ++option)
         {
             SshAgentMode mode = agentOptions[option].mode;
-            if (mode == SSH_AGENT_AUTOMATIC && gConnectResults->agentMode != SSH_AGENT_AUTOMATIC)
-                continue;
             LoadStr(strbuf, agentOptions[option].label);
             LRESULT index = SendDlgItemMessage(hWnd, IDC_AGENTMODE, CB_ADDSTRING, 0, (LPARAM)strbuf);
             if (index < 0)

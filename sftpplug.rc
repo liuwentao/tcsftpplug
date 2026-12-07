@@ -379,8 +379,8 @@ STRINGTABLE
 BEGIN
     IDS_20866               "Kyrillisch KOI8-R (20866)"
     IDS_OTHER               "Andere (manuell eingeben)"
-    IDS_SSH2_TOO_OLD        "Die geladene libssh2.dll unterstützt keine SSH-Agenten.\nFür Windows OpenSSH wird libssh2 ab Version 1.10.0 mit OpenSSH-Agent-Unterstützung benötigt."
-    IDS_AGENT_CONNECTERROR  "Verbindung zum SSH-Agenten fehlgeschlagen.\nFür Windows OpenSSH starten Sie den Dienst ssh-agent und verwenden Sie libssh2 ab Version 1.10.0 mit OpenSSH-Agent-Unterstützung.\nFür Pageant starten Sie Pageant oder legen Sie pageant.lnk im Pluginverzeichnis ab."
+    IDS_SSH2_TOO_OLD                "Die geladene libssh2.dll stellt die für diese Verbindung benötigten SSH-Agent-Funktionen nicht bereit."
+    IDS_AGENT_FALLBACK_PAGEANT      "Windows OpenSSH-Agent nicht verfügbar. Versuche PuTTY Pageant."
     IDS_AGENT_REQUESTIDENTITIES 
                             "Fehler beim Ermitteln der Identitäten vom ssh-Agenten!"
     IDS_AGENT_AUTHFAILED    "Authentifizierung via Agenten fehlgeschlagen!"
@@ -390,7 +390,7 @@ BEGIN
     IDS_AGENT_MODE_NONE             "Kein SSH-Agent"
     IDS_AGENT_MODE_PAGEANT          "PuTTY Pageant"
     IDS_AGENT_MODE_OPENSSH          "Windows OpenSSH"
-    IDS_AGENT_MODE_AUTOMATIC        "SSH-Agent automatisch (bisherige Einstellung)"
+    IDS_AGENT_MODE_AUTOMATIC        "Automatisch (OpenSSH zuerst)"
     IDS_AGENT_PAGEANT_CONNECT       "Verbindung zu PuTTY Pageant fehlgeschlagen. Starten Sie Pageant oder legen Sie pageant.lnk im Pluginverzeichnis ab."
     IDS_AGENT_OPENSSH_CONNECT       "Verbindung zum Windows OpenSSH-Agenten fehlgeschlagen. Starten Sie den Windows-Dienst ssh-agent."
     IDS_AGENT_OPENSSH_EMPTY         "Der Windows OpenSSH-Agent hat keine Schlüssel geliefert. Laden Sie den Schlüssel mit ssh-add und verbinden Sie sich erneut."
@@ -776,8 +776,8 @@ STRINGTABLE
 BEGIN
     IDS_20866               "Cyrillic KOI8-R (20866)"
     IDS_OTHER               "Other (enter manually)"
-    IDS_SSH2_TOO_OLD        "The loaded libssh2.dll has no SSH agent support.\nWindows OpenSSH requires a build of libssh2 1.10.0 or later with Windows OpenSSH agent support."
-    IDS_AGENT_CONNECTERROR  "Could not connect to the SSH agent.\nFor Windows OpenSSH, start the ssh-agent service and use libssh2 1.10.0 or later with Windows OpenSSH agent support.\nFor Pageant, start it or put a pageant.lnk shortcut in the plugin directory."
+    IDS_SSH2_TOO_OLD                "The loaded libssh2.dll does not provide the SSH agent functions required by this connection."
+    IDS_AGENT_FALLBACK_PAGEANT      "Windows OpenSSH agent is unavailable. Trying PuTTY Pageant."
     IDS_AGENT_REQUESTIDENTITIES 
                             "Failure requesting identities from ssh-agent!"
     IDS_AGENT_AUTHFAILED    "Agent authentication failed!"
@@ -787,7 +787,7 @@ BEGIN
     IDS_AGENT_MODE_NONE             "No SSH agent"
     IDS_AGENT_MODE_PAGEANT          "PuTTY Pageant"
     IDS_AGENT_MODE_OPENSSH          "Windows OpenSSH"
-    IDS_AGENT_MODE_AUTOMATIC        "Automatic SSH agent (legacy setting)"
+    IDS_AGENT_MODE_AUTOMATIC        "Automatic (OpenSSH first)"
     IDS_AGENT_PAGEANT_CONNECT       "Could not connect to PuTTY Pageant. Start Pageant or put a pageant.lnk shortcut in the plugin directory."
     IDS_AGENT_OPENSSH_CONNECT       "Could not connect to the Windows OpenSSH agent. Start the Windows ssh-agent service."
     IDS_AGENT_OPENSSH_EMPTY         "The Windows OpenSSH agent returned no keys. Load your key with the Windows ssh-add and reconnect."
@@ -1181,8 +1181,8 @@ STRINGTABLE
 BEGIN
     IDS_20866               "Cyrillique KOI8-R (20866)"
     IDS_OTHER               "Autre (saisir manuellement)"
-    IDS_SSH2_TOO_OLD        "La bibliothèque libssh2.dll chargée ne prend pas en charge les agents SSH.\nPour OpenSSH sous Windows, utilisez libssh2 1.10.0 ou une version ultérieure avec cette prise en charge."
-    IDS_AGENT_CONNECTERROR  "Impossible de se connecter à un agent SSH.\nPour OpenSSH sous Windows, démarrez le service ssh-agent et utilisez libssh2 1.10.0 ou une version ultérieure prenant en charge cet agent.\nPour Pageant, démarrez-le ou placez un raccourci pageant.lnk dans le dossier du module."
+    IDS_SSH2_TOO_OLD                "La bibliothèque libssh2.dll chargée ne fournit pas les fonctions d’agent SSH requises pour cette connexion."
+    IDS_AGENT_FALLBACK_PAGEANT      "Agent OpenSSH pour Windows indisponible. Tentative avec PuTTY Pageant."
     IDS_AGENT_REQUESTIDENTITIES 
                             "Erreur, ne peut pas charger les identités de l'agent ssh!"
     IDS_AGENT_AUTHFAILED    "Erreur d'authentification via agent ssh!"
@@ -1192,7 +1192,7 @@ BEGIN
     IDS_AGENT_MODE_NONE             "Aucun agent SSH"
     IDS_AGENT_MODE_PAGEANT          "PuTTY Pageant"
     IDS_AGENT_MODE_OPENSSH          "OpenSSH pour Windows"
-    IDS_AGENT_MODE_AUTOMATIC        "Agent SSH automatique (ancien réglage)"
+    IDS_AGENT_MODE_AUTOMATIC        "Automatique (OpenSSH en priorité)"
     IDS_AGENT_PAGEANT_CONNECT       "Impossible de se connecter à PuTTY Pageant. Démarrez Pageant ou placez un raccourci pageant.lnk dans le dossier du module."
     IDS_AGENT_OPENSSH_CONNECT       "Impossible de se connecter à l'agent OpenSSH pour Windows. Démarrez le service Windows ssh-agent."
     IDS_AGENT_OPENSSH_EMPTY         "L'agent OpenSSH pour Windows n'a renvoyé aucune clé. Chargez la clé avec ssh-add pour Windows, puis reconnectez-vous."

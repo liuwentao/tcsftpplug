@@ -52,3 +52,27 @@ jobs:
             wfx/pluginst.inf
             wfx/README.md
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created == true
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+
+    steps:
+      - name: Download plugin package
+        uses: actions/download-artifact@v8
+        with:
+          name: sftpplug-windows
+          path: package
+
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          zip -j -MM sftpplug-windows.zip package/sftpplug.wfx package/sftpplug.wfx64 package/pluginst.inf package/README.md
+          gh release create --verify-tag --generate-notes -- "$RELEASE_TAG" sftpplug-windows.zip

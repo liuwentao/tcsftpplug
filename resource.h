@@ -114,7 +114,7 @@
 #define IDS_20866                       240
 #define IDS_OTHER                       241
 #define IDS_SSH2_TOO_OLD                242
-#define IDS_AGENT_CONNECTERROR          243
+#define IDS_AGENT_FALLBACK_PAGEANT      243
 #define IDS_AGENT_REQUESTIDENTITIES     244
 #define IDS_AGENT_AUTHFAILED            245
 #define IDS_AGENT_AUTHSUCCEEDED         246
