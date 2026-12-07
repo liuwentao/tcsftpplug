@@ -17,8 +17,9 @@ BOOL usys()
     {
         OSVERSIONINFO vx;
         vx.dwOSVersionInfoSize = sizeof(vx);
-        GetVersionEx(&vx);
-        if (vx.dwPlatformId == VER_PLATFORM_WIN32_NT)
+        // Keep the ANSI fallback for Windows 9x.
+#pragma warning(suppress : 4996)
+        if (GetVersionEx(&vx) && vx.dwPlatformId == VER_PLATFORM_WIN32_NT)
             usysychecked = 1;
         else
             usysychecked = 2;

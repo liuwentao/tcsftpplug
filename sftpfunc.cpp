@@ -412,9 +412,10 @@ BOOL LoadSSHLib()
         {
             OSVERSIONINFO vx;
             vx.dwOSVersionInfoSize = sizeof(vx);
-            GetVersionEx(&vx);
-            if (vx.dwPlatformId == VER_PLATFORM_WIN32_NT && vx.dwMajorVersion < 6)
-            { // XP or older?
+            // Preserve the DLL compatibility message for Windows XP and earlier.
+#pragma warning(suppress : 4996)
+            if (GetVersionEx(&vx) && vx.dwPlatformId == VER_PLATFORM_WIN32_NT && vx.dwMajorVersion < 6)
+            {
                 GetModuleFileName(hinst, dllname, sizeof(dllname) - 10);
                 char *p = strrchr(dllname, '\\');
                 if (p)
