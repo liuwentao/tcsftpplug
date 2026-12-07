@@ -28,6 +28,12 @@
 
 在连接属性中选择 **Automatic (OpenSSH first)** 时，插件优先使用 Windows OpenSSH。OpenSSH agent 不可用或没有密钥时，插件会尝试 PuTTY Pageant。此前保存为自动识别的连接也使用此顺序。要固定使用某个后端，可直接选择 **Windows OpenSSH** 或 **PuTTY Pageant**。使用密码或密钥文件时，选择 **No SSH agent**。
 
+## 设置默认远程目录
+
+在 Total Commander 的 SFTP 连接属性中，将 **Default remote directory** 填为远程绝对路径，例如 `/home/lwt`。保存后，断开已打开的连接，再从 SFTP 连接列表打开，即可进入指定目录。
+
+如果连接地址也带有路径，插件优先使用此字段。留空时沿用地址中的路径，地址中也没有路径时打开远程根目录。快速连接可设置本次打开的目录。
+
 ## 本地构建
 
 安装 Visual Studio 2022 的 **使用 C++ 的桌面开发** 工作负载、MSVC v143 和 Windows SDK 10.0.26100.0。在 Developer PowerShell 中运行与 GitHub Actions 相同的构建命令。

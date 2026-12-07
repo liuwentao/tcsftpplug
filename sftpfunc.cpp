@@ -2810,23 +2810,76 @@ void DecryptString(LPCTSTR pszEncrypted, LPTSTR pszPlain, UINT cchPlain)
     pszPlain[iChar] = ('\0');
 }
 
+// Base64 keeps UTF-8 directory names intact in both ANSI and Unicode INI files.
+static void LoadDefaultRemoteDirectory(const char *profile, const char *inifilename, WCHAR *directory, int capacity)
+{
+    char encoded[4 * wdirtypemax + 1], utf8[3 * wdirtypemax];
+    DWORD length = GetPrivateProfileString(profile, "defaultremotedir", "", encoded, sizeof(encoded), inifilename);
+    directory[0] = 0;
+    if (length && length < sizeof(encoded) - 1)
+    {
+        int bytes = MimeDecode(encoded, (int)length, utf8, sizeof(utf8));
+        utf8[bytes] = 0;
+        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, directory, capacity))
+            directory[0] = 0;
+    }
+}
+
+static void SaveDefaultRemoteDirectory(const char *profile, const char *inifilename, const WCHAR *directory)
+{
+    if (!directory[0])
+        WritePrivateProfileString(profile, "defaultremotedir", NULL, inifilename);
+    else
+    {
+        char utf8[3 * wdirtypemax], encoded[4 * wdirtypemax + 1];
+        if (WideCharToMultiByte(CP_UTF8, 0, directory, -1, utf8, sizeof(utf8), NULL, NULL))
+        {
+            MimeEncode(utf8, encoded, sizeof(encoded) - 1);
+            WritePrivateProfileString(profile, "defaultremotedir", encoded, inifilename);
+        }
+    }
+}
+
+static char *FindServerAddressPath(char *server)
+{
+    ReplaceBackslashBySlash(server);
+    if (_strnicmp(server, "sftp://", 7) == 0)
+        memmove(server, server + 7, strlen(server + 7) + 1);
+    return strchr(server, '/');
+}
+
+static void SetInitialRemotePath(WCHAR *path, int capacity, const WCHAR *directory, char *addressPath)
+{
+    if (capacity <= 0)
+        return;
+    if (directory[0])
+    {
+        if (directory[0] != L'/' && directory[0] != L'\\' && capacity > 1)
+        {
+            *path++ = L'/';
+            --capacity;
+        }
+        wcslcpy(path, directory, capacity);
+        ReplaceBackslashBySlashW(path);
+    }
+    else if (addressPath)
+    {
+        WCHAR legacyPath[MAX_PATH] = {};
+        awlcopy(legacyPath, addressPath, countof(legacyPath) - 1);
+        wcslcpy(path, legacyPath, capacity);
+    }
+    else
+        wcslcpy(path, L"/", capacity);
+}
+
 void SftpGetServerBasePathW(WCHAR *DisplayName, WCHAR *RelativePath, int maxlen, char *inifilename)
 {
     char DisplayNameA[MAX_PATH], server[MAX_PATH];
+    WCHAR directory[wdirtypemax];
     walcopy(DisplayNameA, DisplayName, sizeof(DisplayNameA) - 1);
+    LoadDefaultRemoteDirectory(DisplayNameA, inifilename, directory, countof(directory));
     GetPrivateProfileString(DisplayNameA, "server", "", server, sizeof(server) - 1, inifilename);
-    ReplaceBackslashBySlash(server);
-    // Remove trailing sftp://
-    if (_strnicmp(server, "sftp://", 7) == 0)
-        memmove(server, server + 7, strlen(server) - 6);
-    ReplaceBackslashBySlash(server);
-    char *p = strchr(server, '/');
-    if (p)
-    {
-        awlcopy(RelativePath, p, maxlen);
-    }
-    else
-        wcslcpy(RelativePath, L"/", maxlen);
+    SetInitialRemotePath(RelativePath, maxlen, directory, FindServerAddressPath(server));
 }
 
 BOOL LoadProxySettingsFromNr(int proxynr, pConnectSettings ConnectResults)
@@ -3092,6 +3145,8 @@ BOOL LoadServerSettings(char *DisplayName, pConnectSettings ConnectResults)
     strlcpy(ConnectResults->IniFileName, gIniFileName, sizeof(ConnectResults->IniFileName) - 1);
     GetPrivateProfileString(DisplayName, "server", "", ConnectResults->server, sizeof(ConnectResults->server) - 1,
                             gIniFileName);
+    LoadDefaultRemoteDirectory(DisplayName, gIniFileName, ConnectResults->defaultRemoteDirectory,
+                               countof(ConnectResults->defaultRemoteDirectory));
     ConnectResults->protocoltype = GetPrivateProfileInt(DisplayName, "protocol", 0, gIniFileName);
     if (ConnectResults->protocoltype == 3 && ConnectResults->server[0] == 0)
         strlcpy(ConnectResults->server, DisplayName, sizeof(ConnectResults->server) - 1);
@@ -3473,6 +3528,16 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
     {
     case WM_INITDIALOG: {
         SendDlgItemMessage(hWnd, IDC_DEFAULTCOMBO, CB_SETCURSEL, 0, 0);
+        SendDlgItemMessage(hWnd, IDC_DEFAULT_REMOTE_DIR, EM_LIMITTEXT,
+                           countof(gConnectResults->defaultRemoteDirectory) - 1, 0);
+        if (usys())
+            SetDlgItemTextW(hWnd, IDC_DEFAULT_REMOTE_DIR, gConnectResults->defaultRemoteDirectory);
+        else
+        {
+            char directory[3 * wdirtypemax];
+            SetDlgItemText(hWnd, IDC_DEFAULT_REMOTE_DIR,
+                           walcopy(directory, gConnectResults->defaultRemoteDirectory, sizeof(directory) - 1));
+        }
         serverfieldchangedbyuser = false;
 
         const struct { SshAgentMode mode; int label; } agentOptions[] = {
@@ -3667,6 +3732,16 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
         {
         case IDOK: {
             GetDlgItemText(hWnd, IDC_CONNECTTO, gConnectResults->server, sizeof(gConnectResults->server) - 1);
+            if (usys())
+                GetDlgItemTextW(hWnd, IDC_DEFAULT_REMOTE_DIR, gConnectResults->defaultRemoteDirectory,
+                                countof(gConnectResults->defaultRemoteDirectory));
+            else
+            {
+                char directory[wdirtypemax];
+                GetDlgItemText(hWnd, IDC_DEFAULT_REMOTE_DIR, directory, sizeof(directory));
+                awlcopy(gConnectResults->defaultRemoteDirectory, directory,
+                        countof(gConnectResults->defaultRemoteDirectory) - 1);
+            }
             GetDlgItemText(hWnd, IDC_USERNAME, gConnectResults->user, sizeof(gConnectResults->user) - 1);
             password[0] = 0;
             GetDlgItemText(hWnd, IDC_PASSWORD, password, sizeof(password) - 1);
@@ -3751,6 +3826,7 @@ myint __stdcall ConnectDlgProc(HWND hWnd, unsigned int Message, WPARAM wParam, L
             {
                 char buf[16];
                 WritePrivateProfileString(gDisplayName, "server", gConnectResults->server, gIniFileName);
+                SaveDefaultRemoteDirectory(gDisplayName, gIniFileName, gConnectResults->defaultRemoteDirectory);
                 WritePrivateProfileString(gDisplayName, "user", gConnectResults->user, gIniFileName);
                 _itoa_s(gConnectResults->protocoltype, buf, sizeof(buf), 10);
                 WritePrivateProfileString(gDisplayName, "protocol", gConnectResults->protocoltype == 0 ? NULL : buf,
@@ -4014,6 +4090,8 @@ BOOL ShowConnectDialog(pConnectSettings ConnectSettings, char *DisplayName, char
             return true;
         }
     }
+    else if (usys())
+        return (IDOK == DialogBoxW(hinst, MAKEINTRESOURCEW(IDD_WEBDAV), GetActiveWindow(), ConnectDlgProc));
     else
         return (IDOK == DialogBox(hinst, MAKEINTRESOURCE(IDD_WEBDAV), GetActiveWindow(), ConnectDlgProc));
 }
@@ -4073,21 +4151,13 @@ void *SftpConnectToServer(char *DisplayName, char *inifilename, pProtectedPasswo
             ConnectSettings.proxyuser[0] = 0;
             ConnectSettings.proxypassword[0] = 0;
         }
-        // split server name into server/path
-        ReplaceBackslashBySlash(ConnectSettings.server);
-        // Remove trailing sftp://
-        if (_strnicmp(ConnectSettings.server, "sftp://", 7) == 0)
-            memmove(ConnectSettings.server, ConnectSettings.server + 7, strlen(ConnectSettings.server) - 6);
-        char *p = strchr(ConnectSettings.server, '/');
-        ConnectSettings.lastactivepath[0] = 0;
-        if (p)
-        {
-            awlcopy(ConnectSettings.lastactivepath, p, countof(ConnectSettings.lastactivepath) - 1);
-            p[0] = 0;
-            // remove trailing backslash, also in case of root!
-        }
+        // Keep the remote directory out of the address used for connection.
+        char *addressPath = FindServerAddressPath(ConnectSettings.server);
+        SetInitialRemotePath(ConnectSettings.lastactivepath, countof(ConnectSettings.lastactivepath),
+                             ConnectSettings.defaultRemoteDirectory, addressPath);
+        if (addressPath)
+            *addressPath = 0;
         // look for address and port
-        p = strchr(ConnectSettings.server, ':');
         if (ConnectSettings.protocoltype != 3 &&
             !ParseAddress(ConnectSettings.server, &ConnectSettings.server[0], &ConnectSettings.customport, 22))
         {

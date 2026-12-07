@@ -61,6 +61,7 @@ typedef struct
     char user[MAX_PATH];
     tProtectedPassword protectedpassword;
     char connectsendcommand[MAX_PATH];
+    WCHAR defaultRemoteDirectory[1024];
     WCHAR lastactivepath[1024];
     char savedfingerprint[MAX_PATH];
     char pubkeyfile[MAX_PATH];

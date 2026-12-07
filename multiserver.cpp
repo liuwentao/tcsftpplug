@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "multiserver.h"
 #include "utils.h"
+#include "cunicode.h"
 
 // save servers in linked list
 
@@ -176,8 +177,9 @@ int CopyMoveServerInIni(char *oldservername, char *newservername, BOOL Move, BOO
         char *pcapt = captlist;
         while (pcapt[0])
         {
-            char valuebuf[1024];
-            GetPrivateProfileString(oldservername, pcapt, "", valuebuf, sizeof(valuebuf) - 1, inifilename);
+            // A UTF-8 directory stored in Base64 can be up to four bytes per UTF-16 code unit.
+            char valuebuf[4 * wdirtypemax + 1];
+            GetPrivateProfileString(oldservername, pcapt, "", valuebuf, sizeof(valuebuf), inifilename);
             WritePrivateProfileString(newservername, pcapt, valuebuf, inifilename);
             pcapt += strlen(pcapt) + 1;
         }
